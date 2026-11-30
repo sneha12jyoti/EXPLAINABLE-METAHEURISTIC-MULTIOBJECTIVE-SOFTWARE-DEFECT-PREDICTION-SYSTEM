@@ -643,6 +643,7 @@ elif st.session_state.nav_target == "Optimization Lab":
                     optimizer.fit(st.session_state.X_train, st.session_state.y_train, progress_callback=nsga2_callback)
 
                 st.session_state.optimizer_history = optimizer.history
+                st.session_state.optimizer_name = "NSGA-II Multi-Objective"
                 st.session_state.pareto_front = optimizer.pareto_front
                 st.session_state.knee_solution = optimizer.best_tradeoff_solution
                 st.session_state.selected_features = optimizer.best_selected_features
@@ -669,6 +670,7 @@ elif st.session_state.nav_target == "Optimization Lab":
                     optimizer.fit(st.session_state.X_train, st.session_state.y_train, progress_callback=ga_callback)
 
                 st.session_state.optimizer_history = optimizer.history
+                st.session_state.optimizer_name = "Genetic Algorithm"
                 st.session_state.pareto_front = None
                 st.session_state.selected_features = optimizer.best_selected_features
                 st.session_state.active_feature_subset = "selected"
@@ -694,6 +696,7 @@ elif st.session_state.nav_target == "Optimization Lab":
                     optimizer.fit(st.session_state.X_train, st.session_state.y_train, progress_callback=pso_callback)
 
                 st.session_state.optimizer_history = optimizer.history
+                st.session_state.optimizer_name = "Binary Particle Swarm (PSO)"
                 st.session_state.pareto_front = None
                 st.session_state.selected_features = optimizer.best_selected_features
                 st.session_state.active_feature_subset = "selected"
@@ -721,7 +724,8 @@ elif st.session_state.nav_target == "Optimization Lab":
 
             if st.session_state.optimizer_history is not None:
                 st.markdown("#### 📈 Convergence Telemetry Curve")
-                fig_conv = plot_ga_pso_convergence_dark(st.session_state.optimizer_history)
+                opt_label = st.session_state.get('optimizer_name', 'Metaheuristic')
+                fig_conv = plot_ga_pso_convergence_dark(st.session_state.optimizer_history, title=f"{opt_label} Convergence Telemetry")
                 st.plotly_chart(fig_conv, use_container_width=True)
 
 
@@ -740,7 +744,12 @@ elif st.session_state.nav_target == "Pareto Analysis":
     else:
         st.markdown(f"Total Non-Dominated Solutions on Frontier: **{len(st.session_state.pareto_front)}**")
 
-        tab_2d, tab_3d, tab_inspect = st.tabs(["2D Pareto Frontier", "3D Multi-Objective Surface", "Pareto Solution Selector"])
+        tab_2d, tab_3d, tab_conv, tab_inspect = st.tabs([
+            "2D Pareto Frontier",
+            "3D Multi-Objective Surface",
+            "📈 Hypervolume & Convergence Telemetry",
+            "Pareto Solution Selector"
+        ])
 
         with tab_2d:
             fig_2d = plot_pareto_front_2d_dark(st.session_state.pareto_front, st.session_state.knee_solution)
@@ -749,6 +758,16 @@ elif st.session_state.nav_target == "Pareto Analysis":
         with tab_3d:
             fig_3d = plot_pareto_front_3d_dark(st.session_state.pareto_front, st.session_state.knee_solution)
             st.plotly_chart(fig_3d, use_container_width=True)
+
+        with tab_conv:
+            if st.session_state.optimizer_history is not None:
+                fig_conv_moo = plot_ga_pso_convergence_dark(
+                    st.session_state.optimizer_history,
+                    title="NSGA-II Multi-Objective Generational Convergence & Hypervolume Telemetry"
+                )
+                st.plotly_chart(fig_conv_moo, use_container_width=True)
+            else:
+                st.info("No convergence history logged for active Pareto front.")
 
         with tab_inspect:
             st.markdown("#### 🎯 Select & Adopt Any Pareto Solution")

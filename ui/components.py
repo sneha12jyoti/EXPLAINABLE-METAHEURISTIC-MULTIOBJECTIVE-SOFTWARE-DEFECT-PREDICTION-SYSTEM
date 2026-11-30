@@ -13,7 +13,7 @@ Adheres strictly to the DefectIQ Dark Futuristic AI Theme:
   - Borders: #26334D
 """
 
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Union
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
@@ -356,54 +356,191 @@ def plot_correlation_heatmap_dark(X: pd.DataFrame, max_cols: int = 20) -> go.Fig
     return fig
 
 
-def plot_ga_pso_convergence_dark(history: List[Dict[str, Any]], title: str = "Metaheuristic Convergence") -> go.Figure:
-    """Plots dark convergence curve for GA or BPSO."""
-    df_hist = pd.DataFrame(history)
-    x_col = "generation" if "generation" in df_hist.columns else "iteration"
+def plot_ga_pso_convergence_dark(history: Optional[Union[List[Dict[str, Any]], pd.DataFrame]], title: Optional[str] = None) -> go.Figure:
+    """
+    Plots dark convergence telemetry curves across iterations/generations for
+    NSGA-II (Multi-Objective), Genetic Algorithm (GA), or Binary PSO.
+    Guarantees that telemetry curves render properly for all metaheuristic variants
+    without ever displaying a blank chart.
+    """
+    if history is None or (isinstance(history, (list, tuple)) and len(history) == 0):
+        fig = go.Figure()
+        layout = get_dark_plotly_layout(height=380, title=title or "Convergence Telemetry")
+        fig.update_layout(**layout)
+        fig.add_annotation(
+            text="No convergence telemetry data available. Please run an optimizer in the Optimization Lab.",
+            xref="paper", yref="paper", x=0.5, y=0.5,
+            showarrow=False, font=dict(color=COLOR_MUTED, size=13)
+        )
+        return fig
 
+    if isinstance(history, pd.DataFrame):
+        df_hist = history.copy()
+    else:
+        df_hist = pd.DataFrame(history)
+
+    if df_hist.empty:
+        fig = go.Figure()
+        layout = get_dark_plotly_layout(height=380, title=title or "Convergence Telemetry")
+        fig.update_layout(**layout)
+        fig.add_annotation(
+            text="No convergence telemetry records found.",
+            xref="paper", yref="paper", x=0.5, y=0.5,
+            showarrow=False, font=dict(color=COLOR_MUTED, size=13)
+        )
+        return fig
+
+    # Determine x-axis column
+    if "generation" in df_hist.columns:
+        x_col = "generation"
+        x_label = "Generation"
+    elif "iteration" in df_hist.columns:
+        x_col = "iteration"
+        x_label = "Iteration"
+    elif "gen" in df_hist.columns:
+        x_col = "gen"
+        x_label = "Generation"
+    elif "iter" in df_hist.columns:
+        x_col = "iter"
+        x_label = "Iteration"
+    else:
+        df_hist["step"] = list(range(1, len(df_hist) + 1))
+        x_col = "step"
+        x_label = "Iteration / Generation"
+
+    x_vals = df_hist[x_col]
     fig = go.Figure()
-    if "best_fitness" in df_hist.columns:
-        fig.add_trace(go.Scatter(
-            x=df_hist[x_col], y=df_hist["best_fitness"],
-            mode="lines+markers", name="Best Fitness",
-            line=dict(color=COLOR_PRIMARY, width=3),
-            marker=dict(size=7, color=COLOR_PRIMARY)
-        ))
-    elif "gbest_fitness" in df_hist.columns:
-        fig.add_trace(go.Scatter(
-            x=df_hist[x_col], y=df_hist["gbest_fitness"],
-            mode="lines+markers", name="Swarm GBest Fitness",
-            line=dict(color=COLOR_PRIMARY, width=3),
-            marker=dict(size=7, color=COLOR_PRIMARY)
-        ))
+    has_y2 = False
+    y1_title = "Metric Score / Fitness"
+    y2_title = "Selected Feature Count"
+    default_title = "Metaheuristic Convergence Telemetry"
 
-    if "avg_fitness" in df_hist.columns:
-        fig.add_trace(go.Scatter(
-            x=df_hist[x_col], y=df_hist["avg_fitness"],
-            mode="lines", name="Population Mean Fitness",
-            line=dict(color=COLOR_SECONDARY, width=2, dash="dash")
-        ))
+    # --- Case 1: NSGA-II Multi-Objective History ---
+    is_nsga = any(c in df_hist.columns for c in ["hypervolume_2d", "pareto_solutions_count", "avg_features_selected"])
+    if is_nsga:
+        default_title = "NSGA-II Multi-Objective Convergence & Hypervolume Telemetry"
+        y1_title = "Pareto Metric / Hypervolume"
+        y2_title = "Features / Solutions"
 
-    if "features_selected_count" in df_hist.columns:
-        fig.add_trace(go.Scatter(
-            x=df_hist[x_col], y=df_hist["features_selected_count"],
-            mode="lines+markers", name="Selected Features Count",
-            yaxis="y2", line=dict(color=COLOR_WARNING, width=2)
-        ))
+        if "best_metric" in df_hist.columns:
+            fig.add_trace(go.Scatter(
+                x=x_vals, y=df_hist["best_metric"],
+                mode="lines+markers", name="Best Pareto Metric (F1/MCC/AUC)",
+                line=dict(color=COLOR_PRIMARY, width=3),
+                marker=dict(size=8, color=COLOR_PRIMARY, symbol="circle")
+            ))
 
-    layout = get_dark_plotly_layout(height=380, title=title)
-    layout["xaxis"]["title"] = x_col.capitalize()
-    layout["yaxis"]["title"] = "Fitness Score"
-    layout["yaxis2"] = dict(
-        title="Features Count",
-        overlaying="y",
-        side="right",
-        gridcolor="rgba(0,0,0,0)",
-        tickfont=dict(color=COLOR_WARNING),
-        title_font=dict(color=COLOR_WARNING)
-    )
+        if "hypervolume_2d" in df_hist.columns:
+            fig.add_trace(go.Scatter(
+                x=x_vals, y=df_hist["hypervolume_2d"],
+                mode="lines+markers", name="2D Hypervolume Indicator (HV)",
+                line=dict(color=COLOR_SECONDARY, width=2.5, dash="dash"),
+                marker=dict(size=7, color=COLOR_SECONDARY, symbol="diamond")
+            ))
+
+        if "avg_features_selected" in df_hist.columns:
+            has_y2 = True
+            fig.add_trace(go.Scatter(
+                x=x_vals, y=df_hist["avg_features_selected"],
+                mode="lines+markers", name="Mean Pareto Features Selected",
+                yaxis="y2", line=dict(color=COLOR_WARNING, width=2),
+                marker=dict(size=7, color=COLOR_WARNING, symbol="triangle-up")
+            ))
+
+        if "pareto_solutions_count" in df_hist.columns:
+            has_y2 = True
+            fig.add_trace(go.Scatter(
+                x=x_vals, y=df_hist["pareto_solutions_count"],
+                mode="lines+markers", name="Pareto Front Size (Rank-1)",
+                yaxis="y2", line=dict(color=COLOR_SUCCESS, width=2, dash="dot"),
+                marker=dict(size=6, color=COLOR_SUCCESS, symbol="square")
+            ))
+
+    else:
+        # --- Case 2: GA or PSO Single-Objective History ---
+        # Best / GBest Fitness
+        if "best_fitness" in df_hist.columns:
+            default_title = "Genetic Algorithm Convergence Telemetry"
+            fig.add_trace(go.Scatter(
+                x=x_vals, y=df_hist["best_fitness"],
+                mode="lines+markers", name="Best Fitness",
+                line=dict(color=COLOR_PRIMARY, width=3),
+                marker=dict(size=8, color=COLOR_PRIMARY)
+            ))
+        elif "gbest_fitness" in df_hist.columns:
+            default_title = "Binary PSO Swarm Convergence Telemetry"
+            fig.add_trace(go.Scatter(
+                x=x_vals, y=df_hist["gbest_fitness"],
+                mode="lines+markers", name="Swarm GBest Fitness",
+                line=dict(color=COLOR_PRIMARY, width=3),
+                marker=dict(size=8, color=COLOR_PRIMARY)
+            ))
+
+        # Best Metric Score
+        if "best_metric" in df_hist.columns:
+            fig.add_trace(go.Scatter(
+                x=x_vals, y=df_hist["best_metric"],
+                mode="lines+markers", name="Classification Metric Score",
+                line=dict(color=COLOR_SECONDARY, width=2.5, dash="dot"),
+                marker=dict(size=7, color=COLOR_SECONDARY)
+            ))
+        elif "gbest_metric" in df_hist.columns:
+            fig.add_trace(go.Scatter(
+                x=x_vals, y=df_hist["gbest_metric"],
+                mode="lines+markers", name="GBest Metric Score",
+                line=dict(color=COLOR_SECONDARY, width=2.5, dash="dot"),
+                marker=dict(size=7, color=COLOR_SECONDARY)
+            ))
+
+        # Population / Swarm Average Fitness
+        if "avg_fitness" in df_hist.columns:
+            fig.add_trace(go.Scatter(
+                x=x_vals, y=df_hist["avg_fitness"],
+                mode="lines", name="Population Mean Fitness",
+                line=dict(color="#A855F7", width=1.8, dash="dash")
+            ))
+
+        # Features Selected Count (Right Axis)
+        if "features_selected_count" in df_hist.columns:
+            has_y2 = True
+            fig.add_trace(go.Scatter(
+                x=x_vals, y=df_hist["features_selected_count"],
+                mode="lines+markers", name="Features Selected Count",
+                yaxis="y2", line=dict(color=COLOR_WARNING, width=2),
+                marker=dict(size=7, color=COLOR_WARNING)
+            ))
+
+    # Fallback if no specific traces were added (guarantees chart is never blank)
+    if len(fig.data) == 0:
+        numeric_cols = [c for c in df_hist.select_dtypes(include=[np.number]).columns if c != x_col and c != "elapsed_time_sec"]
+        colors = [COLOR_PRIMARY, COLOR_SECONDARY, COLOR_WARNING, COLOR_SUCCESS, COLOR_PINK]
+        for i, col in enumerate(numeric_cols[:4]):
+            fig.add_trace(go.Scatter(
+                x=x_vals, y=df_hist[col],
+                mode="lines+markers", name=col.replace("_", " ").title(),
+                line=dict(color=colors[i % len(colors)], width=2),
+                marker=dict(size=6)
+            ))
+
+    plot_title = title if title else default_title
+    layout = get_dark_plotly_layout(height=390, title=plot_title)
+    layout["xaxis"]["title"] = x_label
+    layout["yaxis"]["title"] = y1_title
+
+    if has_y2:
+        layout["yaxis2"] = dict(
+            title=y2_title,
+            overlaying="y",
+            side="right",
+            gridcolor="rgba(0,0,0,0)",
+            tickfont=dict(color=COLOR_WARNING),
+            title_font=dict(color=COLOR_WARNING)
+        )
+
     fig.update_layout(**layout)
     return fig
+
+plot_convergence_telemetry_dark = plot_ga_pso_convergence_dark
 
 
 def plot_pareto_front_2d_dark(pareto_front: List[Dict[str, Any]], knee_solution: Optional[Dict[str, Any]] = None) -> go.Figure:
