@@ -201,25 +201,30 @@ class DataPreprocessor:
     def transform_new_data(self, X_new: pd.DataFrame) -> pd.DataFrame:
         """
         Preprocesses unseen instances (e.g., from production or single prediction)
-        using the already-fitted imputer and scaler.
+        using the already-fitted imputer and scaler without data leakage.
         """
-        # Ensure correct column ordering and handle missing columns
+        if not self.feature_names:
+            return X_new.copy()
+
+        # Ensure correct column ordering and handle missing columns safely
         df = X_new.copy()
         for col in self.feature_names:
             if col not in df.columns:
                 df[col] = np.nan
         df = df[self.feature_names]
 
-        # Impute
+        # Impute missing values
         if self.imputer is not None:
             arr_imp = self.imputer.transform(df)
+            df_imp = pd.DataFrame(arr_imp, columns=self.feature_names, index=df.index)
         else:
-            arr_imp = df.fillna(0).values
+            df_imp = df.fillna(0.0)
 
-        # Scale
+        # Scale features
         if self.scaler is not None:
-            arr_scaled = self.scaler.transform(arr_imp)
+            arr_scaled = self.scaler.transform(df_imp)
+            df_scaled = pd.DataFrame(arr_scaled, columns=self.feature_names, index=df.index)
         else:
-            arr_scaled = arr_imp
+            df_scaled = df_imp
 
-        return pd.DataFrame(arr_scaled, columns=self.feature_names, index=X_new.index)
+        return df_scaled

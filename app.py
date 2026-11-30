@@ -821,7 +821,18 @@ elif st.session_state.nav_target == "Defect Prediction":
         )
         clf = st.session_state.trainer.trained_models[selected_model]
 
-        active_feats = st.session_state.selected_features if (st.session_state.active_feature_subset == "selected" and st.session_state.selected_features) else list(st.session_state.X_train.columns)
+        # Determine exact feature space the selected classifier expects
+        if hasattr(clf, "feature_names_in_"):
+            model_feats = list(clf.feature_names_in_)
+        elif st.session_state.active_feature_subset == "selected" and st.session_state.selected_features:
+            model_feats = [f for f in st.session_state.selected_features if f in st.session_state.X_train.columns]
+        else:
+            model_feats = list(st.session_state.X_train.columns)
+
+        total_feats_cnt = st.session_state.X_train.shape[1]
+        is_optimized = len(model_feats) < total_feats_cnt
+        space_desc = f"Metaheuristic Subset ({len(model_feats)} metrics)" if is_optimized else f"Full Benchmark Space ({len(model_feats)} metrics)"
+        st.caption(f"⚡ Active Classifier: **{selected_model}** • Expected Architecture: **{space_desc}**")
 
         if pred_mode == "Single Software Module Input":
             st.markdown("### 📝 Enter Software Module Metrics")
@@ -832,9 +843,16 @@ elif st.session_state.nav_target == "Defect Prediction":
             )
 
             defaults = {}
-            for col in active_feats:
-                mean_val = float(st.session_state.raw_X[col].mean()) if col in st.session_state.raw_X else 10.0
-                std_val = float(st.session_state.raw_X[col].std()) if col in st.session_state.raw_X else 5.0
+            for col in model_feats:
+                if st.session_state.raw_X is not None and col in st.session_state.raw_X.columns:
+                    mean_val = float(st.session_state.raw_X[col].mean())
+                    std_val = float(st.session_state.raw_X[col].std())
+                elif st.session_state.X_train is not None and col in st.session_state.X_train.columns:
+                    mean_val = float(st.session_state.X_train[col].mean())
+                    std_val = float(st.session_state.X_train[col].std())
+                else:
+                    mean_val, std_val = 10.0, 5.0
+
                 if preset == "Clean / Low-Risk Module":
                     defaults[col] = max(0.0, round(mean_val - 0.5 * std_val, 2))
                 elif preset == "High-Complexity Legacy Module":
@@ -849,7 +867,7 @@ elif st.session_state.nav_target == "Defect Prediction":
                 form_cols = st.columns(cols_per_row)
                 input_vals = {}
 
-                for idx, feat in enumerate(active_feats):
+                for idx, feat in enumerate(model_feats):
                     c = form_cols[idx % cols_per_row]
                     input_vals[feat] = c.number_input(
                         f"{feat}",
@@ -860,114 +878,151 @@ elif st.session_state.nav_target == "Defect Prediction":
                 submit_btn = st.form_submit_button("⚡ Predict Defect Risk", type="primary")
 
             if submit_btn:
-                raw_input_df = pd.DataFrame([input_vals])
-                proc_input_df = st.session_state.preprocessor.transform_new_data(raw_input_df)[active_feats]
+                try:
+                    raw_input_df = pd.DataFrame([input_vals])
+                    if st.session_state.preprocessor is not None:
+                        proc_input_df = st.session_state.preprocessor.transform_new_data(raw_input_df)[model_feats]
+                    else:
+                        proc_input_df = raw_input_df[model_feats]
 
-                prob = float(clf.predict_proba(proc_input_df)[0, 1]) if hasattr(clf, "predict_proba") else float(clf.predict(proc_input_df)[0])
-                is_buggy = prob >= 0.5
+                    if hasattr(clf, "predict_proba"):
+                        prob = float(clf.predict_proba(proc_input_df)[0, 1])
+                    elif hasattr(clf, "decision_function"):
+                        df_val = float(clf.decision_function(proc_input_df)[0])
+                        prob = float(1.0 / (1.0 + np.exp(-df_val)))
+                    else:
+                        prob = float(clf.predict(proc_input_df)[0])
 
-                st.divider()
-                st.markdown("### 🎯 Inference Results")
+                    is_buggy = prob >= 0.5
 
-                col_res1, col_res2, col_res3 = st.columns([1, 1, 2])
-                with col_res1:
-                    verdict_text = "DEFECTIVE" if is_buggy else "NON-DEFECTIVE"
-                    badge_class = "badge-defective-dark" if is_buggy else "badge-clean-dark"
-                    st.markdown(f'<div class="metric-card-dark"><div class="card-title">Verdict</div><div class="card-value"><span class="{badge_class}">{verdict_text}</span></div></div>', unsafe_allow_html=True)
+                    st.divider()
+                    st.markdown("### 🎯 Inference Results")
 
-                with col_res2:
-                    risk_tier = "Critical" if prob > 0.75 else ("Elevated" if prob >= 0.5 else ("Moderate" if prob > 0.25 else "Low"))
-                    render_metric_card_dark("Defect Probability", f"{prob:.1%}", f"Risk Tier: {risk_tier}")
+                    col_res1, col_res2, col_res3 = st.columns([1, 1, 2])
+                    with col_res1:
+                        verdict_text = "DEFECTIVE" if is_buggy else "NON-DEFECTIVE"
+                        badge_class = "badge-defective-dark" if is_buggy else "badge-clean-dark"
+                        st.markdown(f'<div class="metric-card-dark"><div class="card-title">Verdict</div><div class="card-value"><span class="{badge_class}">{verdict_text}</span></div></div>', unsafe_allow_html=True)
 
-                with col_res3:
-                    fig_gauge = go.Figure(go.Indicator(
-                        mode="gauge+number",
-                        value=prob * 100,
-                        domain={'x': [0, 1], 'y': [0, 1]},
-                        title={'text': "Defect Risk Score (%)", 'font': {'color': "#F8FAFC"}},
-                        gauge={
-                            'axis': {'range': [0, 100], 'tickfont': {'color': "#94A3B8"}},
-                            'bar': {'color': COLOR_DANGER if is_buggy else COLOR_SUCCESS},
-                            'steps': [
-                                {'range': [0, 50], 'color': "rgba(34, 197, 94, 0.15)"},
-                                {'range': [50, 100], 'color': "rgba(239, 68, 68, 0.15)"}
-                            ],
-                            'threshold': {
-                                'line': {'color': "#EF4444", 'width': 3},
-                                'thickness': 0.75,
-                                'value': 50
+                    with col_res2:
+                        risk_tier = "Critical" if prob > 0.75 else ("Elevated" if prob >= 0.5 else ("Moderate" if prob > 0.25 else "Low"))
+                        render_metric_card_dark("Defect Probability", f"{prob:.1%}", f"Risk Tier: {risk_tier}")
+
+                    with col_res3:
+                        fig_gauge = go.Figure(go.Indicator(
+                            mode="gauge+number",
+                            value=prob * 100,
+                            domain={'x': [0, 1], 'y': [0, 1]},
+                            title={'text': "Defect Risk Score (%)", 'font': {'color': "#F8FAFC"}},
+                            gauge={
+                                'axis': {'range': [0, 100], 'tickfont': {'color': "#94A3B8"}},
+                                'bar': {'color': COLOR_DANGER if is_buggy else COLOR_SUCCESS},
+                                'steps': [
+                                    {'range': [0, 50], 'color': "rgba(34, 197, 94, 0.15)"},
+                                    {'range': [50, 100], 'color': "rgba(239, 68, 68, 0.15)"}
+                                ],
+                                'threshold': {
+                                    'line': {'color': "#EF4444", 'width': 3},
+                                    'thickness': 0.75,
+                                    'value': 50
+                                }
                             }
-                        }
-                    ))
-                    fig_gauge.update_layout(paper_bgcolor="rgba(0,0,0,0)", font=dict(color="#F8FAFC"), height=200, margin=dict(t=30, b=10, l=20, r=20))
-                    st.plotly_chart(fig_gauge, use_container_width=True)
+                        ))
+                        fig_gauge.update_layout(paper_bgcolor="rgba(0,0,0,0)", font=dict(color="#F8FAFC"), height=200, margin=dict(t=30, b=10, l=20, r=20))
+                        st.plotly_chart(fig_gauge, use_container_width=True)
 
-                # Local SHAP attribution
-                st.markdown("#### 🔬 Root Cause Attribution (Local SHAP)")
-                explainer = ShapExplainerEngine(clf, st.session_state.X_train[active_feats], model_name=selected_model)
-                local_diag = explainer.explain_local_instance(proc_input_df)
+                    # Local SHAP attribution
+                    st.markdown("#### 🔬 Root Cause Attribution (Local SHAP)")
+                    bg_data = st.session_state.X_train[model_feats] if st.session_state.X_train is not None else proc_input_df
+                    explainer = ShapExplainerEngine(clf, bg_data, model_name=selected_model)
+                    local_diag = explainer.explain_local_instance(proc_input_df)
 
-                fig_wf = plot_shap_local_waterfall_dark(local_diag)
-                st.plotly_chart(fig_wf, use_container_width=True)
+                    fig_wf = plot_shap_local_waterfall_dark(local_diag)
+                    st.plotly_chart(fig_wf, use_container_width=True)
 
-                st.markdown("#### 🛠️ Actionable Refactoring Guidance")
-                for rec in local_diag["actionable_recommendations"]:
-                    st.markdown(f"""
-                        <div class="recom-box-dark">
-                            <div class="recom-title">💡 {rec['title']} (<code>{rec['feature']}</code> = {rec['value']})</div>
-                            <div class="recom-body">{rec['recommendation']}</div>
-                        </div>
-                    """, unsafe_allow_html=True)
+                    st.markdown("#### 🛠️ Actionable Refactoring Guidance")
+                    for rec in local_diag["actionable_recommendations"]:
+                        st.markdown(f"""
+                            <div class="recom-box-dark">
+                                <div class="recom-title">💡 {rec['title']} (<code>{rec['feature']}</code> = {rec['value']})</div>
+                                <div class="recom-body">{rec['recommendation']}</div>
+                            </div>
+                        """, unsafe_allow_html=True)
+
+                except Exception as pred_err:
+                    st.error(f"Prediction Error: {pred_err}")
 
         else:
             st.markdown("### 📦 Batch CSV Software Defect Scoring")
             batch_file = st.file_uploader("Upload Software Modules CSV for Bulk Inference", type=["csv"], key="batch_upload")
 
             if batch_file is not None:
-                df_batch = pd.read_csv(batch_file)
-                st.write(f"Uploaded **{len(df_batch):,}** modules with columns: `{list(df_batch.columns[:6])}...`")
+                try:
+                    df_batch = pd.read_csv(batch_file)
+                    st.write(f"Uploaded **{len(df_batch):,}** modules with columns: `{list(df_batch.columns[:6])}...`")
 
-                if st.button("🚀 Run Batch Defect Prediction", type="primary"):
-                    with st.spinner("Executing batch inference..."):
-                        proc_batch = st.session_state.preprocessor.transform_new_data(df_batch)[active_feats]
+                    if st.button("🚀 Run Batch Defect Prediction", type="primary"):
+                        with st.spinner("Executing batch inference..."):
+                            # Normalize column names: strip spaces
+                            df_proc_source = df_batch.copy()
+                            df_proc_source.columns = [c.strip() for c in df_proc_source.columns]
 
-                        if hasattr(clf, "predict_proba"):
-                            probs = clf.predict_proba(proc_batch)[:, 1]
-                        else:
-                            probs = clf.predict(proc_batch).astype(float)
+                            # Map case-insensitively to model_feats if needed
+                            col_map = {}
+                            lower_to_model = {m.lower(): m for m in model_feats}
+                            for c in df_proc_source.columns:
+                                if c.lower() in lower_to_model and c != lower_to_model[c.lower()]:
+                                    col_map[c] = lower_to_model[c.lower()]
+                            if col_map:
+                                df_proc_source.rename(columns=col_map, inplace=True)
 
-                        preds = (probs >= 0.5).astype(int)
+                            if st.session_state.preprocessor is not None:
+                                proc_batch = st.session_state.preprocessor.transform_new_data(df_proc_source)[model_feats]
+                            else:
+                                proc_batch = df_proc_source[model_feats]
 
-                        annotated_df = df_batch.copy()
-                        annotated_df["predicted_defect"] = preds
-                        annotated_df["defect_label"] = np.where(preds == 1, "Defective", "Clean")
-                        annotated_df["defect_probability"] = np.round(probs, 4)
-                        annotated_df["risk_tier"] = np.where(
-                            probs > 0.75, "Critical",
-                            np.where(probs >= 0.5, "Elevated",
-                            np.where(probs > 0.25, "Moderate", "Low"))
-                        )
+                            if hasattr(clf, "predict_proba"):
+                                probs = clf.predict_proba(proc_batch)[:, 1]
+                            elif hasattr(clf, "decision_function"):
+                                df_vals = clf.decision_function(proc_batch)
+                                probs = 1.0 / (1.0 + np.exp(-df_vals))
+                            else:
+                                probs = clf.predict(proc_batch).astype(float)
 
-                        st.divider()
-                        b1, b2, b3 = st.columns(3)
-                        with b1:
-                            render_metric_card_dark("Total Scored Modules", f"{len(annotated_df):,}", "Batch volume")
-                        with b2:
-                            n_bugs = int((preds == 1).sum())
-                            render_metric_card_dark("Predicted Defective", f"{n_bugs:,}", f"{(n_bugs / len(preds) * 100):.1f}% fault rate")
-                        with b3:
-                            render_metric_card_dark("Predicted Clean", f"{(len(preds) - n_bugs):,}", "Verified fault-free")
+                            preds = (probs >= 0.5).astype(int)
 
-                        st.dataframe(annotated_df.head(15), use_container_width=True)
+                            annotated_df = df_batch.copy()
+                            annotated_df["predicted_defect"] = preds
+                            annotated_df["defect_label"] = np.where(preds == 1, "Defective", "Clean")
+                            annotated_df["defect_probability"] = np.round(probs, 4)
+                            annotated_df["risk_tier"] = np.where(
+                                probs > 0.75, "Critical",
+                                np.where(probs >= 0.5, "Elevated",
+                                np.where(probs > 0.25, "Moderate", "Low"))
+                            )
 
-                        csv_bytes = annotated_df.to_csv(index=False).encode('utf-8')
-                        st.download_button(
-                            "📥 Download Annotated Prediction CSV",
-                            data=csv_bytes,
-                            file_name="software_defect_predictions.csv",
-                            mime="text/csv",
-                            type="primary"
-                        )
+                            st.divider()
+                            b1, b2, b3 = st.columns(3)
+                            with b1:
+                                render_metric_card_dark("Total Scored Modules", f"{len(annotated_df):,}", "Batch volume")
+                            with b2:
+                                n_bugs = int((preds == 1).sum())
+                                render_metric_card_dark("Predicted Defective", f"{n_bugs:,}", f"{(n_bugs / len(preds) * 100):.1f}% fault rate")
+                            with b3:
+                                render_metric_card_dark("Predicted Clean", f"{(len(preds) - n_bugs):,}", "Verified fault-free")
+
+                            st.dataframe(annotated_df.head(15), use_container_width=True)
+
+                            csv_bytes = annotated_df.to_csv(index=False).encode('utf-8')
+                            st.download_button(
+                                "📥 Download Annotated Prediction CSV",
+                                data=csv_bytes,
+                                file_name="software_defect_predictions.csv",
+                                mime="text/csv",
+                                type="primary"
+                            )
+                except Exception as batch_err:
+                    st.error(f"Batch Processing Error: {batch_err}")
 
 
 # =============================================================================
