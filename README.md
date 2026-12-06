@@ -1,10 +1,17 @@
 # 🧠 DefectIQ – Explainable Multi-Objective Metaheuristic Optimization for Software Defect Prediction
 
-\<p align="center">   \<strong>An intelligent and explainable machine learning framework for predicting defect-prone software modules.\</strong> \</p>
+<p align="center">
+  <strong>An intelligent and explainable machine learning framework for predicting defect-prone software modules.</strong>
+</p>
 
-\<p align="center">   \<img src="[https://img.shields.io/badge/Python-3.11-blue?logo=python](https://img.shields.io/badge/Python-3.11-blue?logo=python)" alt="Python"/>   \<img src="[https://img.shields.io/badge/Framework-Streamlit-red?logo=streamlit](https://img.shields.io/badge/Framework-Streamlit-red?logo=streamlit)" alt="Streamlit"/>   \<img src="[https://img.shields.io/badge/ML-Scikit--learn-orange](https://img.shields.io/badge/ML-Scikit--learn-orange)" alt="Scikit-learn"/>   \<img src="[https://img.shields.io/badge/Optimization-GA%20%7C%20BPSO%20%7C%20NSGA--II-purple](https://img.shields.io/badge/Optimization-GA%20%7C%20BPSO%20%7C%20NSGA--II-purple)" alt="Optimization"/>   \<img src="[https://img.shields.io/badge/XAI-SHAP-green](https://img.shields.io/badge/XAI-SHAP-green)" alt="SHAP"/>   \<img src="[https://img.shields.io/badge/License-MIT-yellow](https://img.shields.io/badge/License-MIT-yellow)" alt="MIT License"/> \</p>
-
----
+<p align="center">
+  <img src="https://img.shields.io/badge/Python-3.11-blue?logo=python" alt="Python"/>
+  <img src="https://img.shields.io/badge/Framework-Streamlit-red?logo=streamlit" alt="Streamlit"/>
+  <img src="https://img.shields.io/badge/ML-Scikit--learn-orange" alt="Scikit-learn"/>
+  <img src="https://img.shields.io/badge/Optimization-GA%20%7C%20BPSO%20%7C%20NSGA--II-purple" alt="Optimization"/>
+  <img src="https://img.shields.io/badge/XAI-SHAP-green" alt="SHAP"/>
+  <img src="https://img.shields.io/badge/License-MIT-yellow" alt="MIT License"/>
+</p>
 
 ## 📌 Overview
 
