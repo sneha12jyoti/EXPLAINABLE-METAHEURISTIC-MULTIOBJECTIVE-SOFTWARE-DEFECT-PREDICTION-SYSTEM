@@ -613,6 +613,7 @@ def plot_pareto_front_2d_dark(pareto_front: List[Dict[str, Any]], knee_solution:
     layout["xaxis"]["range"] = [-0.05, 1.05]
     layout["yaxis"]["title"] = "Classification Metric (F1 / MCC / AUC)"
     layout["yaxis"]["range"] = [0.0, 1.05]
+    layout["legend"] = dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0)
     fig.update_layout(**layout)
     return fig
 

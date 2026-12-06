@@ -1,7 +1,13 @@
+import os
 import sys
 import unittest
 import pandas as pd
 from streamlit.testing.v1 import AppTest
+
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, PROJECT_ROOT)
+APP_PATH = os.path.join(PROJECT_ROOT, 'app.py')
 from data.loader import DatasetLoader
 from data.preprocessor import DataPreprocessor
 from models.classifier import ModelTrainer
@@ -57,7 +63,7 @@ class TestDefectIQUIPages(unittest.TestCase):
 
         for page in nav_options:
             with self.subTest(page=page):
-                at = AppTest.from_file('app.py')
+                at = AppTest.from_file(APP_PATH)
                 at.session_state['nav_target'] = page
                 at.session_state['current_dataset_name'] = 'PC1 (PROMISE)'
                 at.session_state['raw_X'] = self.X_raw
@@ -79,6 +85,27 @@ class TestDefectIQUIPages(unittest.TestCase):
 
                 at.run(timeout=45)
                 self.assertFalse(at.exception, f"Exceptions occurred on page {page}: {[str(e.value) for e in at.exception]}")
+
+    def test_explainable_ai_handles_feature_subset_mismatch(self):
+        """Explainable AI must use the classifier's trained features even when active_feature_subset differs."""
+        at = AppTest.from_file(APP_PATH)
+        at.session_state['nav_target'] = 'Explainable AI'
+        at.session_state['current_dataset_name'] = 'PROMISE_PC1'
+        at.session_state['raw_X'] = self.X_raw
+        at.session_state['raw_y'] = self.y_raw
+        at.session_state['X_train'] = self.X_tr
+        at.session_state['X_test'] = self.X_te
+        at.session_state['y_train'] = self.y_tr
+        at.session_state['y_test'] = self.y_te
+        at.session_state['trainer'] = self.trainer  # Trained on all 21 features
+        at.session_state['benchmark_results'] = self.comp_df
+        at.session_state['selected_features'] = self.nsga.best_selected_features  # Subset of features
+        at.session_state['active_feature_subset'] = 'selected'
+        at.session_state['explainer_engine'] = None
+
+        at.run(timeout=45)
+        self.assertFalse(at.exception, f"Exceptions occurred on Explainable AI: {[str(e.value) for e in at.exception]}")
+        self.assertFalse(at.error, f"Error alerts occurred on Explainable AI: {[e.value for e in at.error]}")
 
 
 if __name__ == '__main__':

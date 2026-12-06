@@ -86,8 +86,45 @@ if "benchmark_results" not in st.session_state:
     st.session_state.benchmark_results = None
 if "explainer_engine" not in st.session_state:
     st.session_state.explainer_engine = None
+if "shap_cache_key" not in st.session_state:
+    st.session_state.shap_cache_key = None
 if "nav_target" not in st.session_state:
     st.session_state.nav_target = "Overview"
+
+
+def _reset_shap_cache() -> None:
+    """Clears cached SHAP explainer and global importance outputs."""
+    st.session_state.explainer_engine = None
+    st.session_state.shap_cache_key = None
+    st.session_state.pop("current_explained_model", None)
+    st.session_state.pop("cached_global_shap", None)
+
+
+def _reset_pipeline_state(
+    clear_raw: bool = False,
+    clear_preprocessed: bool = True,
+    clear_models: bool = True,
+) -> None:
+    """Resets downstream pipeline artifacts cleanly when upstream data changes."""
+    if clear_raw:
+        st.session_state.raw_X = None
+        st.session_state.raw_y = None
+        st.session_state.current_dataset_name = "None"
+    if clear_preprocessed:
+        st.session_state.preprocessor = None
+        st.session_state.X_train = None
+        st.session_state.X_test = None
+        st.session_state.y_train = None
+        st.session_state.y_test = None
+    if clear_models:
+        st.session_state.selected_features = None
+        st.session_state.active_feature_subset = "all"
+        st.session_state.optimizer_history = None
+        st.session_state.pareto_front = None
+        st.session_state.knee_solution = None
+        st.session_state.benchmark_results = None
+        st.session_state.trainer = ModelTrainer(random_state=42)
+    _reset_shap_cache()
 
 
 # -----------------------------------------------------------------------------
@@ -251,8 +288,7 @@ if st.session_state.nav_target == "Overview":
                 st.session_state.raw_X = X
                 st.session_state.raw_y = y
                 st.session_state.current_dataset_name = "PROMISE_PC1"
-                st.session_state.selected_features = None
-                st.session_state.benchmark_results = None
+                _reset_pipeline_state(clear_preprocessed=True, clear_models=True)
                 st.success("PC1 Flight Benchmark loaded successfully!")
                 st.session_state.nav_target = "Dataset Management"
                 st.rerun()
@@ -352,8 +388,7 @@ elif st.session_state.nav_target == "Dataset Management":
                 st.session_state.raw_X = X
                 st.session_state.raw_y = y
                 st.session_state.current_dataset_name = f"{selected_suite}_{selected_dataset_key}"
-                st.session_state.selected_features = None
-                st.session_state.benchmark_results = None
+                _reset_pipeline_state(clear_preprocessed=True, clear_models=True)
                 st.success(f"Loaded {selected_suite} / {selected_dataset_key} ({len(X):,} modules, {X.shape[1]} metrics)!")
 
     else:
@@ -365,8 +400,7 @@ elif st.session_state.nav_target == "Dataset Management":
                     st.session_state.raw_X = X
                     st.session_state.raw_y = y
                     st.session_state.current_dataset_name = uploaded_file.name.replace(".csv", "")
-                    st.session_state.selected_features = None
-                    st.session_state.benchmark_results = None
+                    _reset_pipeline_state(clear_preprocessed=True, clear_models=True)
                     st.success(f"Ingested {uploaded_file.name} ({len(X):,} modules, {X.shape[1]} metrics, target '{target_col}')!")
 
     # Display EDA if dataset loaded
@@ -468,7 +502,7 @@ elif st.session_state.nav_target == "Data Preprocessing":
                 st.session_state.X_test = X_te
                 st.session_state.y_train = y_tr
                 st.session_state.y_test = y_te
-                st.session_state.benchmark_results = None
+                _reset_pipeline_state(clear_preprocessed=False, clear_models=True)
 
                 st.success("✅ Preprocessing executed with strict Zero-Data-Leakage guarantee!")
 
@@ -539,6 +573,7 @@ elif st.session_state.nav_target == "Model Training":
                 trainer = st.session_state.trainer
                 comp_df = trainer.train_all_models(X_tr, st.session_state.y_train, X_te, st.session_state.y_test)
                 st.session_state.benchmark_results = comp_df
+                _reset_shap_cache()
 
                 # Automatically log runs to SQLite database
                 for model_name in trainer.get_available_model_names():
@@ -1035,77 +1070,114 @@ elif st.session_state.nav_target == "Explainable AI":
         "Model Explainability Center"
     )
 
-    if not st.session_state.trainer.trained_models:
-        st.warning("⚠️ No trained models available. Please train models in **Model Training** first.")
+    if not st.session_state.trainer.trained_models or st.session_state.X_train is None or st.session_state.X_test is None:
+        st.warning("⚠️ No trained models available. Please preprocess data and train models in **Model Training** first.")
     else:
         avail_models = list(st.session_state.trainer.trained_models.keys())
         selected_model_name = st.selectbox("Select Classifier to Explain", avail_models, index=avail_models.index("Random Forest") if "Random Forest" in avail_models else 0)
 
         clf = st.session_state.trainer.trained_models[selected_model_name]
-        active_feats = st.session_state.selected_features if (st.session_state.active_feature_subset == "selected" and st.session_state.selected_features) else list(st.session_state.X_train.columns)
 
-        X_tr = st.session_state.X_train[active_feats]
-        X_te = st.session_state.X_test[active_feats]
-
-        need_recalc = (
-            "current_explained_model" not in st.session_state
-            or st.session_state.current_explained_model != selected_model_name
-            or "cached_global_shap" not in st.session_state
-            or st.session_state.explainer_engine is None
-        )
-
-        if need_recalc:
-            with st.spinner(f"Initializing SHAP Explainer and computing global metrics for {selected_model_name}..."):
-                explainer_engine = ShapExplainerEngine(clf, X_tr, model_name=selected_model_name)
-                st.session_state.explainer_engine = explainer_engine
-                st.session_state.current_explained_model = selected_model_name
-                st.session_state.cached_global_shap = explainer_engine.compute_global_importance(X_te, max_eval_samples=60)
+        # Match the exact feature schema the trained classifier expects
+        if hasattr(clf, "feature_names_in_"):
+            model_feats = list(clf.feature_names_in_)
+        elif st.session_state.active_feature_subset == "selected" and st.session_state.selected_features:
+            model_feats = [f for f in st.session_state.selected_features if f in st.session_state.X_train.columns]
         else:
-            explainer_engine = st.session_state.explainer_engine
+            model_feats = list(st.session_state.X_train.columns)
 
-        global_res = st.session_state.cached_global_shap
+        missing_feats = [f for f in model_feats if f not in st.session_state.X_train.columns or f not in st.session_state.X_test.columns]
+        if missing_feats:
+            st.warning("⚠️ The trained model's features do not match the current dataset. Please retrain models in **Model Training**.")
+        else:
+            total_feats_cnt = st.session_state.X_train.shape[1]
+            is_optimized_model = len(model_feats) < total_feats_cnt
+            space_desc = f"Metaheuristic Subset ({len(model_feats)} metrics)" if is_optimized_model else f"Full Benchmark Space ({len(model_feats)} metrics)"
+            st.caption(f"⚡ Explaining **{selected_model_name}** • Model Feature Architecture: **{space_desc}**")
 
-        tab_glob, tab_loc = st.tabs(["🌍 Global Feature Attribution", "🔬 Local Module Diagnosis & Refactoring Rules"])
+            if (
+                st.session_state.active_feature_subset == "selected"
+                and st.session_state.selected_features
+                and set(st.session_state.selected_features) != set(model_feats)
+            ):
+                st.info(
+                    f"ℹ️ Note: You currently have an optimized subset of **{len(st.session_state.selected_features)}** features active, "
+                    f"while **{selected_model_name}** was trained on **{len(model_feats)}** features. "
+                    "To explain a model trained on the new subset, retrain in **Model Training** with *Metaheuristic Selected Subset*."
+                )
 
-        with tab_glob:
-            st.markdown("#### Global Metric Impact Ranking")
+            X_tr = st.session_state.X_train[model_feats]
+            X_te = st.session_state.X_test[model_feats]
 
-            fig_bar = plot_shap_global_bar_dark(global_res["feature_importance_ranking"], top_k=15)
-            st.plotly_chart(fig_bar, use_container_width=True)
+            cache_key = (selected_model_name, id(clf), tuple(model_feats), st.session_state.current_dataset_name)
+            need_recalc = (
+                st.session_state.get("shap_cache_key") != cache_key
+                or st.session_state.get("current_explained_model") != selected_model_name
+                or "cached_global_shap" not in st.session_state
+                or st.session_state.explainer_engine is None
+            )
 
-            with st.expander("Detailed Metric Importance Data Table"):
-                st.dataframe(pd.DataFrame(global_res["feature_importance_ranking"]), use_container_width=True)
+            try:
+                if need_recalc:
+                    eval_cap = 15 if "svm" in selected_model_name.lower() else 60
+                    with st.spinner(f"Initializing SHAP Explainer and computing global metrics for {selected_model_name}..."):
+                        explainer_engine = ShapExplainerEngine(clf, X_tr, model_name=selected_model_name)
+                        st.session_state.cached_global_shap = explainer_engine.compute_global_importance(X_te, max_eval_samples=eval_cap)
+                        st.session_state.explainer_engine = explainer_engine
+                        st.session_state.current_explained_model = selected_model_name
+                        st.session_state.shap_cache_key = cache_key
+                else:
+                    explainer_engine = st.session_state.explainer_engine
 
-        with tab_loc:
-            st.markdown("#### Single Test Module Inspection")
-            test_idx = st.slider("Select Test Instance Index", 0, len(X_te) - 1, 0)
-            sample_instance = X_te.iloc[[test_idx]]
-            actual_label = int(st.session_state.y_test.iloc[test_idx])
+                global_res = st.session_state.cached_global_shap
 
-            with st.spinner("Decomposing instance SHAP values..."):
-                local_res = explainer_engine.explain_local_instance(sample_instance)
+                tab_glob, tab_loc = st.tabs(["🌍 Global Feature Attribution", "🔬 Local Module Diagnosis & Refactoring Rules"])
 
-            c1, c2, c3 = st.columns(3)
-            with c1:
-                render_metric_card_dark("Ground Truth", "Defective" if actual_label == 1 else "Clean", f"Test row #{test_idx}")
-            with c2:
-                render_metric_card_dark("Model Prediction", local_res["prediction"], f"Probability: {local_res['defect_probability']:.1%}")
-            with c3:
-                badge_class = "badge-defective-dark" if local_res["prediction"] == "Defective" else "badge-clean-dark"
-                st.markdown(f'<div class="metric-card-dark"><div class="card-title">Verdict</div><div class="card-value"><span class="{badge_class}">{local_res["prediction"]}</span></div></div>', unsafe_allow_html=True)
+                with tab_glob:
+                    st.markdown("#### Global Metric Impact Ranking")
 
-            fig_wf = plot_shap_local_waterfall_dark(local_res, max_display=10)
-            st.plotly_chart(fig_wf, use_container_width=True)
+                    fig_bar = plot_shap_global_bar_dark(global_res["feature_importance_ranking"], top_k=15)
+                    st.plotly_chart(fig_bar, use_container_width=True)
 
-            st.markdown("#### 💡 Actionable Developer Refactoring Recommendations")
-            recs = local_res.get("actionable_recommendations", [])
-            for r in recs:
-                st.markdown(f"""
-                    <div class="recom-box-dark">
-                        <div class="recom-title">🛠️ {r['title']} (Metric <code>{r['feature']}</code> = {r['value']})</div>
-                        <div class="recom-body">{r['recommendation']}</div>
-                    </div>
-                """, unsafe_allow_html=True)
+                    with st.expander("Detailed Metric Importance Data Table"):
+                        st.dataframe(pd.DataFrame(global_res["feature_importance_ranking"]), use_container_width=True)
+
+                with tab_loc:
+                    st.markdown("#### Single Test Module Inspection")
+                    if len(X_te) > 1:
+                        test_idx = st.slider("Select Test Instance Index", 0, len(X_te) - 1, 0)
+                    else:
+                        test_idx = 0
+                    sample_instance = X_te.iloc[[test_idx]]
+                    actual_label = int(st.session_state.y_test.iloc[test_idx])
+
+                    with st.spinner("Decomposing instance SHAP values..."):
+                        local_res = explainer_engine.explain_local_instance(sample_instance)
+
+                    c1, c2, c3 = st.columns(3)
+                    with c1:
+                        render_metric_card_dark("Ground Truth", "Defective" if actual_label == 1 else "Clean", f"Test row #{test_idx}")
+                    with c2:
+                        render_metric_card_dark("Model Prediction", local_res["prediction"], f"Probability: {local_res['defect_probability']:.1%}")
+                    with c3:
+                        badge_class = "badge-defective-dark" if local_res["prediction"] == "Defective" else "badge-clean-dark"
+                        st.markdown(f'<div class="metric-card-dark"><div class="card-title">Verdict</div><div class="card-value"><span class="{badge_class}">{local_res["prediction"]}</span></div></div>', unsafe_allow_html=True)
+
+                    fig_wf = plot_shap_local_waterfall_dark(local_res, max_display=10)
+                    st.plotly_chart(fig_wf, use_container_width=True)
+
+                    st.markdown("#### 💡 Actionable Developer Refactoring Recommendations")
+                    recs = local_res.get("actionable_recommendations", [])
+                    for r in recs:
+                        st.markdown(f"""
+                            <div class="recom-box-dark">
+                                <div class="recom-title">🛠️ {r['title']} (Metric <code>{r['feature']}</code> = {r['value']})</div>
+                                <div class="recom-body">{r['recommendation']}</div>
+                            </div>
+                        """, unsafe_allow_html=True)
+            except Exception as shap_err:
+                _reset_shap_cache()
+                st.error(f"Explainable AI Error: {shap_err}")
 
 
 # =============================================================================
@@ -1252,12 +1324,7 @@ elif st.session_state.nav_target == "Settings":
         st.selectbox("Default Objective Evaluation Metric", ["F1-Score", "Matthews Correlation Coefficient (MCC)", "ROC-AUC"])
 
         if st.button("🧹 Reset Pipeline Session State", type="secondary"):
-            st.session_state.raw_X = None
-            st.session_state.raw_y = None
-            st.session_state.X_train = None
-            st.session_state.X_test = None
-            st.session_state.selected_features = None
-            st.session_state.benchmark_results = None
+            _reset_pipeline_state(clear_raw=True, clear_preprocessed=True, clear_models=True)
             st.success("Session state reset to pristine default!")
             st.rerun()
 

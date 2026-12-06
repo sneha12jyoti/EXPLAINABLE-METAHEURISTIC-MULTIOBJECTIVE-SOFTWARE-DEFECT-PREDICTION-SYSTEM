@@ -69,15 +69,54 @@ class ShapExplainerEngine:
         if "logistic" in self.model_name.lower():
             try:
                 # Use a representative background sample (up to 100 rows)
-                bg = shap.sample(self.X_train, min(100, len(self.X_train)))
+                bg = shap.sample(self.X_train, min(100, len(self.X_train)), random_state=42)
                 return shap.LinearExplainer(self.model, bg)
             except Exception:
                 pass
 
-        # General Kernel / Permutation Explainer with background sample
-        bg_sample = shap.sample(self.X_train, min(50, len(self.X_train)))
+        # General Kernel / Permutation Explainer with compact background sample for responsiveness
+        bg_sample = shap.sample(self.X_train, min(15, len(self.X_train)), random_state=42)
         predict_fn = self.model.predict_proba if hasattr(self.model, "predict_proba") else self.model.predict
         return shap.Explainer(predict_fn, bg_sample)
+
+    @staticmethod
+    def _to_scalar_float(val: Any, default: float = 0.5) -> float:
+        """Safely converts scalar or 1-element numpy arrays into a Python float."""
+        if val is None:
+            return default
+        arr = np.asarray(val, dtype=float).ravel()
+        return float(arr[0]) if arr.size > 0 else default
+
+    def _extract_values_and_base(self, shap_values: Any) -> Tuple[np.ndarray, float]:
+        """Normalizes SHAP output shapes across Tree, Linear, and Permutation explainers."""
+        if isinstance(shap_values, list):
+            vals = np.asarray(shap_values[1] if len(shap_values) == 2 else shap_values[0], dtype=float)
+            ev = getattr(self.explainer, "expected_value", None)
+            if isinstance(ev, (list, tuple, np.ndarray)) and len(ev) == 2:
+                base_val = self._to_scalar_float(ev[1])
+            else:
+                base_val = self._to_scalar_float(ev)
+        elif hasattr(shap_values, "values"):
+            raw_vals = np.asarray(shap_values.values, dtype=float)
+            raw_base = getattr(shap_values, "base_values", None)
+            if raw_vals.ndim == 3:
+                class_idx = 1 if raw_vals.shape[2] > 1 else 0
+                vals = raw_vals[:, :, class_idx]
+                if raw_base is not None:
+                    base_arr = np.asarray(raw_base, dtype=float)
+                    base_val = self._to_scalar_float(base_arr[0, class_idx] if base_arr.ndim >= 2 else base_arr)
+                else:
+                    base_val = 0.5
+            else:
+                vals = raw_vals
+                base_val = self._to_scalar_float(raw_base)
+        else:
+            vals = np.asarray(shap_values, dtype=float)
+            base_val = self._to_scalar_float(getattr(self.explainer, "expected_value", None))
+
+        if vals.ndim == 1:
+            vals = vals.reshape(1, -1)
+        return vals, base_val
 
     def compute_global_importance(self, X_eval: pd.DataFrame, max_eval_samples: int = 150) -> Dict[str, Any]:
         """
@@ -87,15 +126,7 @@ class ShapExplainerEngine:
         eval_sample = X_eval.sample(n=min(len(X_eval), max_eval_samples), random_state=42) if len(X_eval) > max_eval_samples else X_eval
 
         shap_values = self._get_shap_values(eval_sample)
-        # Take positive class (defective = 1) if binary output
-        if isinstance(shap_values, list) and len(shap_values) == 2:
-            vals = shap_values[1]
-        elif hasattr(shap_values, "values") and len(shap_values.values.shape) == 3:
-            vals = shap_values.values[:, :, 1]
-        elif hasattr(shap_values, "values"):
-            vals = shap_values.values
-        else:
-            vals = np.array(shap_values)
+        vals, _ = self._extract_values_and_base(shap_values)
 
         mean_abs_shap = np.mean(np.abs(vals), axis=0)
         sorted_indices = np.argsort(mean_abs_shap)[::-1]
@@ -140,20 +171,8 @@ class ShapExplainerEngine:
         aligned_df = df_inst[self.feature_names]
 
         shap_values = self._get_shap_values(aligned_df)
-
-        if isinstance(shap_values, list) and len(shap_values) == 2:
-            vals = shap_values[1][0]
-            base_val = float(self.explainer.expected_value[1]) if hasattr(self.explainer, "expected_value") else 0.5
-        elif hasattr(shap_values, "values") and len(shap_values.values.shape) == 3:
-            vals = shap_values.values[0, :, 1]
-            base_val = float(shap_values.base_values[0, 1])
-        elif hasattr(shap_values, "values"):
-            vals = shap_values.values[0]
-            base_val = float(shap_values.base_values[0]) if hasattr(shap_values, "base_values") else 0.5
-        else:
-            arr = np.array(shap_values)
-            vals = arr[0] if arr.ndim > 1 else arr
-            base_val = 0.5
+        vals_mat, base_val = self._extract_values_and_base(shap_values)
+        vals = vals_mat[0]
 
         contributions = []
         for i, feat in enumerate(self.feature_names):
@@ -197,8 +216,9 @@ class ShapExplainerEngine:
                 return self.explainer.shap_values(X_df)
             except Exception:
                 # Fallback to general explainer
-                bg = shap.sample(self.X_train, min(30, len(self.X_train)))
-                ex = shap.Explainer(self.model.predict, bg)
+                bg = shap.sample(self.X_train, min(15, len(self.X_train)), random_state=42)
+                predict_fn = self.model.predict_proba if hasattr(self.model, "predict_proba") else self.model.predict
+                ex = shap.Explainer(predict_fn, bg)
                 return ex(X_df)
 
     def _generate_se_recommendations(self, top_contributions: List[Dict[str, Any]]) -> List[Dict[str, str]]:
